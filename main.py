@@ -1,10 +1,14 @@
-import random
+import numpy as np
+import pandas as pd
 import heapq
+import random
 
 
 lambdochka = 10 / 60
 mu = 1 / 5
 M = 4
+sim_time = 1000000
+reps = 100
 
 rho = lambdochka / mu
 
@@ -14,47 +18,96 @@ else:
     P0 = (1 - rho) / (1 - rho ** (M + 1))
 
 Pn_analytical = P0 * rho ** M
-
 print(f"Аналитическая вероятность отказа: {Pn_analytical:.6f}")
 
-event_queue = []
-t = random.expovariate(lambdochka)
-heapq.heappush(event_queue, (t, 'arrival', None))
 
-n = 0
-arrivals = 0
-rejected = 0
+def make_imitation(lam, mu, M, T_max):
 
-T_end = 1e6
+    events = []
+    first_arrival = np.random.exponential(1 / lam)
+    heapq.heappush(events, (first_arrival, "arrival"))
 
-while event_queue:
-    t, event_type, _ = heapq.heappop(event_queue)
-    if t > T_end:
-        break
+    t = 0.0
+    server_busy_until = 0.0
+    queue_length = 0
+    current_in_system = 0
 
-    if event_type == 'arrival':
-        arrivals += 1
-        if n < M:
-            n += 1
-            if n == 1:
-                service_time = random.expovariate(mu)
-                heapq.heappush(event_queue, (t + service_time, 'departure', None))
-        else:
-            rejected += 1
+    served = 0
+    denied = 0
+    total_arrivals = 0
 
-        inter_arrival = random.expovariate(lambdochka)
-        heapq.heappush(event_queue, (t + inter_arrival, 'arrival', None))
+    while events:
+        event_time, etype = heapq.heappop(events)
+        if event_time > T_max:
+            break
 
-    elif event_type == 'departure':
-        n -= 1
-        if n > 0:
-            service_time = random.expovariate(mu)
-            heapq.heappush(event_queue, (t + service_time, 'departure', None))
+        t = event_time
 
-Pn_imitation = rejected / arrivals if arrivals > 0 else 0.0
+        if etype == "arrival":
+            total_arrivals += 1
 
-abs_error = abs(Pn_imitation - Pn_analytical)
+            next_arr = t + np.random.exponential(1 / lam)
+            heapq.heappush(events, (next_arr, "arrival"))
 
-print(f"Имитационная вероятность отказа: {Pn_imitation:.6f}")
-print(f"Абсолютная ошибка: {abs_error:.6f}")
-print(f"\nВсего заявок: {arrivals}, отказов: {rejected}")
+            if current_in_system < M:
+                current_in_system += 1
+
+                if t >= server_busy_until:
+                    service_end = t + np.random.exponential(1 / mu)
+                    server_busy_until = service_end
+                    heapq.heappush(events, (service_end, "departure"))
+                else:
+                    queue_length += 1
+            else:
+                denied += 1
+
+        elif etype == "departure":
+            served += 1
+            current_in_system -= 1
+
+            if queue_length > 0:
+                queue_length -= 1
+                service_end = t + np.random.exponential(1 / mu)
+                server_busy_until = service_end
+                heapq.heappush(events, (service_end, "departure"))
+
+    total = served + denied
+    p_block = denied / total_arrivals if total_arrivals > 0 else 0.0
+    p_accept = served / total_arrivals if total_arrivals > 0 else 0.0
+
+    return served, denied, total_arrivals, p_block, p_accept
+
+
+print("Однократная имитация:")
+served, denied, total_arrivals, p_block, p_accept = make_imitation(lambdochka, mu, M, sim_time)
+print(f"Всего заявок: {total_arrivals}")
+print(f"Обслужено: {served}")
+print(f"Отклонено: {denied}")
+print(f"Имитационная вероятность отказа: {p_block:.6f}")
+print(f"Абсолютная ошибка: {abs(p_block - Pn_analytical):.6f}")
+
+print(f"\nМножественные имитации ({reps} повторений):")
+results = []
+for i in range(reps):
+    served, denied, total_arrivals, p_block, p_accept = make_imitation(lambdochka, mu, M, sim_time)
+    results.append([served, denied, total_arrivals, p_block, p_accept])
+
+
+df = pd.DataFrame(
+    results,
+    columns=["Обслужено", "Отклонено", "Всего заявок", "Вероятность отказа", "Вероятность обслуживания"],
+    index=[f"{i + 1}" for i in range(reps)]
+)
+
+print(f"\nРезультаты {reps} имитаций:")
+print(df.head(10))
+
+print(f"\nСтатистика по {reps} имитациям:")
+print(f"Средняя вероятность отказа: {df['Вероятность отказа'].mean():.6f}")
+print(f"Аналитическая вероятность отказа: {Pn_analytical:.6f}")
+print(f"Средняя абсолютная ошибка: {abs(df['Вероятность отказа'].mean() - Pn_analytical):.6f}")
+print(f"Стандартное отклонение вероятности отказа: {df['Вероятность отказа'].std():.6f}")
+print(f"Доверительный интервал (95%): "
+      f"[{df['Вероятность отказа'].mean() - 1.96 * df['Вероятность отказа'].std() / np.sqrt(reps):.6f}, "
+      f"{df['Вероятность отказа'].mean() + 1.96 * df['Вероятность отказа'].std() / np.sqrt(reps):.6f}]")
+
